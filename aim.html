@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="theme-color" content="#05070a">
+    <title>傾き照準テスト</title>
+    <script src="three.min.js"></script>
+    <script src="tilt.js"></script>
+    <style>
+        :root {
+            --bg: #05070a;
+            --panel: rgba(15, 23, 42, 0.78);
+            --border: rgba(71, 85, 105, 0.6);
+            --text: #e2e8f0;
+            --muted: #94a3b8;
+            --accent: #38bdf8;
+            --lock: #f43f5e;
+            --ok: #34d399;
+        }
+        html, body {
+            margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+            background: var(--bg); color: var(--text);
+            font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif;
+            touch-action: none; user-select: none; -webkit-user-select: none;
+        }
+        #view { position: fixed; inset: 0; }
+        #view canvas { display: block; }
+
+        /* 照準（画面中央に固定） */
+        #crosshair {
+            position: fixed; left: 50%; top: 50%; width: 44px; height: 44px;
+            transform: translate(-50%, -50%); pointer-events: none; z-index: 5;
+        }
+        #crosshair svg { width: 100%; height: 100%; overflow: visible; }
+        #crosshair .ring { stroke: var(--accent); transition: stroke 0.1s; }
+        #crosshair.locked .ring { stroke: var(--lock); }
+        #dwell { stroke: var(--lock); stroke-dasharray: 0 200; }
+
+        .hud {
+            position: fixed; z-index: 10; background: var(--panel); border: 1px solid var(--border);
+            border-radius: 14px; padding: 8px 12px; font-size: 12px; line-height: 1.5;
+            -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+        }
+        #hud-left { top: 12px; left: 12px; }
+        #hud-right { top: 12px; right: 12px; text-align: right; font-family: ui-monospace, Menlo, monospace; color: var(--accent); }
+        #hud-left b { font-size: 13px; }
+        #status { color: var(--muted); }
+        .big { font-size: 18px; font-weight: 700; color: var(--text); }
+
+        #controls {
+            position: fixed; z-index: 10; left: 0; right: 0; bottom: 14px;
+            display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; padding: 0 12px;
+        }
+        button, .btn {
+            font: inherit; font-size: 13px; color: var(--text); background: var(--panel);
+            border: 1px solid var(--border); border-radius: 999px; padding: 10px 14px;
+            -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); text-decoration: none;
+        }
+        button:active, .btn:active { transform: scale(0.96); }
+        #btn-sensor { background: var(--accent); color: #020617; font-weight: 700; border-color: transparent; }
+        .hidden { display: none !important; }
+
+        #toast {
+            position: fixed; z-index: 11; left: 50%; bottom: 140px; transform: translateX(-50%);
+            background: rgba(8, 47, 73, 0.92); border: 1px solid rgba(56, 189, 248, 0.5);
+            color: #bae6fd; font-size: 12px; padding: 8px 14px; border-radius: 999px; white-space: nowrap;
+        }
+        #hit-flash {
+            position: fixed; inset: 0; z-index: 4; pointer-events: none;
+            background: radial-gradient(circle, rgba(244, 63, 94, 0.25), transparent 60%);
+            opacity: 0; transition: opacity 0.25s;
+        }
+    </style>
+</head>
+<body>
+    <div id="view"></div>
+    <div id="hit-flash"></div>
+
+    <div id="crosshair">
+        <svg viewBox="-22 -22 44 44">
+            <circle class="ring" r="14" fill="none" stroke-width="2"></circle>
+            <circle id="dwell" r="18" fill="none" stroke-width="3" transform="rotate(-90)"></circle>
+            <line class="ring" x1="-22" y1="0" x2="-8" y2="0" stroke-width="2"></line>
+            <line class="ring" x1="8" y1="0" x2="22" y2="0" stroke-width="2"></line>
+            <line class="ring" x1="0" y1="-22" x2="0" y2="-8" stroke-width="2"></line>
+            <line class="ring" x1="0" y1="8" x2="0" y2="22" stroke-width="2"></line>
+            <circle r="1.6" fill="#e2e8f0"></circle>
+        </svg>
+    </div>
+
+    <div id="hud-left" class="hud">
+        <b>傾き照準テスト</b>
+        <div id="status">ドラッグで視点を操作中（PC/センサー無し）</div>
+        <div>命中 <span id="hits" class="big">0</span>　直近 <span id="last">-</span>　平均 <span id="avg">-</span></div>
+    </div>
+
+    <div id="hud-right" class="hud">
+        <div>左右 <span id="yaw">0.0</span>°</div>
+        <div>上下 <span id="pitch">0.0</span>°</div>
+        <div>ズレ <span id="off">-</span>°</div>
+        <div>更新 <span id="hz">-</span>Hz</div>
+    </div>
+
+    <div id="toast" class="hidden"></div>
+
+    <div id="controls">
+        <button id="btn-sensor">傾きセンサーを有効化</button>
+        <button id="btn-reset">正面リセット</button>
+        <button id="btn-gain">感度 1.0倍</button>
+        <button id="btn-smooth">なめらか補正 弱</button>
+        <a class="btn" href="index.html">← 部屋ビュー</a>
+    </div>
+
+    <script>
+        /**
+         * 傾きだけで照準を合わせられるかの確認用ページ
+         * - 画面中央の照準は固定。スマホの向き（ジャイロ）でカメラが回り、的が動いて見える
+         * - 照準を的に重ねて 0.5 秒保つ or 画面をタップで命中
+         * - 的は1つずつ出現し、出現から命中までの時間を計測
+         */
+        const DEG = Math.PI / 180;
+        const TARGET_DIST = 20;
+        const TARGET_RADIUS_DEG = 3.5;   // 的の大きさ（中心からの角度）
+        const DWELL_SEC = 0.5;           // 重ね続けると命中になる時間
+        const GAINS = [1.0, 1.5, 2.0];
+        const SMOOTHS = [{ label: '切', tau: 0 }, { label: '弱', tau: 0.025 }, { label: '強', tau: 0.07 }];
+
+        let gainIdx = 0, smoothIdx = 1;
+        let yaw = 0, pitch = 0;           // 表示中の角度（度）
+        let rawYaw = 0, rawPitch = 0;     // センサー（またはドラッグ）の生の角度（度）
+        let usingSensor = false;
+
+        const el = id => document.getElementById(id);
+        const crosshair = el('crosshair'), dwellRing = el('dwell');
+
+        // --- Three.js ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x05070a);
+        const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 200);
+        camera.rotation.order = 'YXZ';
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+        renderer.setSize(innerWidth, innerHeight);
+        el('view').appendChild(renderer.domElement);
+
+        // 方位の目安になる球状グリッド（15度ごと）。水平線と正面は明るく
+        (function buildGrid() {
+            const R = 60, pts = [], strong = [];
+            for (let lon = -180; lon < 180; lon += 15) {
+                const arr = lon === 0 ? strong : pts;
+                for (let lat = -75; lat < 75; lat += 5) {
+                    arr.push(sph(R, lon, lat), sph(R, lon, lat + 5));
+                }
+            }
+            for (let lat = -75; lat <= 75; lat += 15) {
+                const arr = lat === 0 ? strong : pts;
+                for (let lon = -180; lon < 180; lon += 5) {
+                    arr.push(sph(R, lon, lat), sph(R, lon + 5, lat));
+                }
+            }
+            scene.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts),
+                new THREE.LineBasicMaterial({ color: 0x1e3a5f })));
+            scene.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(strong),
+                new THREE.LineBasicMaterial({ color: 0x38bdf8 })));
+        })();
+
+        // 方位(度, 右が+) と 仰角(度, 上が+) → 位置
+        function sph(r, lonDeg, latDeg) {
+            const lo = lonDeg * DEG, la = latDeg * DEG;
+            return new THREE.Vector3(Math.sin(lo) * Math.cos(la) * r, Math.sin(la) * r, -Math.cos(lo) * Math.cos(la) * r);
+        }
+
+        // 的（円盤＋リング）
+        const targetSize = Math.tan(TARGET_RADIUS_DEG * DEG) * TARGET_DIST;
+        const target = new THREE.Group();
+        const disc = new THREE.Mesh(new THREE.CircleGeometry(targetSize, 40),
+            new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.85 }));
+        const ring = new THREE.Mesh(new THREE.RingGeometry(targetSize * 1.15, targetSize * 1.35, 40),
+            new THREE.MeshBasicMaterial({ color: 0xfda4af }));
+        const dot = new THREE.Mesh(new THREE.CircleGeometry(targetSize * 0.2, 20),
+            new THREE.MeshBasicMaterial({ color: 0xffffff }));
+        dot.position.z = 0.01;
+        target.add(disc, ring, dot);
+        scene.add(target);
+        let targetDir = new THREE.Vector3();
+        let spawnTime = 0, dwell = 0, hits = 0, totalTime = 0;
+
+        function spawnTarget() {
+            // 正面から 15〜55度離れた位置にランダム出現（上下は狭め）
+            let lon, lat;
+            do {
+                lon = (Math.random() * 2 - 1) * 55;
+                lat = (Math.random() * 2 - 1) * 30;
+            } while (Math.hypot(lon - yaw, lat - pitch) < 15);
+            target.position.copy(sph(TARGET_DIST, lon, lat));
+            target.lookAt(0, 0, 0);
+            targetDir.copy(target.position).normalize();
+            spawnTime = performance.now();
+            dwell = 0;
+        }
+
+        function registerHit() {
+            const t = (performance.now() - spawnTime) / 1000;
+            hits++; totalTime += t;
+            el('hits').textContent = hits;
+            el('last').textContent = t.toFixed(2) + '秒';
+            el('avg').textContent = (totalTime / hits).toFixed(2) + '秒';
+            const f = el('hit-flash');
+            f.style.opacity = 1;
+            setTimeout(() => { f.style.opacity = 0; }, 120);
+            if (navigator.vibrate) navigator.vibrate(30);
+            spawnTarget();
+        }
+
+        // --- 入力 ---
+        let hzCount = 0, lastWorldYaw = 0;
+        Tilt.onChange(() => {
+            hzCount++;
+            const w = Tilt.getWorld();
+            if (!usingSensor) {
+                usingSensor = true;
+                el('btn-sensor').classList.add('hidden');
+                el('status').textContent = Tilt.hasGyro ? '傾きで照準中' : '傾きで照準中（ジャイロ無し：左右が効きません）';
+                yaw = 0; pitch = 0;
+            }
+            // 一回転しても値が飛ばないよう、前回からの差分を足していく
+            let d = w.yaw - lastWorldYaw;
+            d = ((d + 180) % 360 + 360) % 360 - 180;
+            lastWorldYaw = w.yaw;
+            rawYaw += d;
+            rawPitch = w.pitch;
+        });
+        Tilt.start();
+        setInterval(() => { el('hz').textContent = usingSensor ? hzCount : '-'; hzCount = 0; }, 1000);
+
+        el('btn-sensor').addEventListener('click', async () => {
+            const res = await Tilt.requestPermission();
+            toast({ granted: 'センサーを有効にしました', denied: 'センサーが拒否されました',
+                unsupported: 'この端末は傾きセンサー非対応です', error: 'センサーの起動に失敗しました' }[res]);
+        });
+        el('btn-reset').addEventListener('click', () => {
+            if (usingSensor) Tilt.calibrate();
+            lastWorldYaw = 0;
+            rawYaw = rawPitch = yaw = pitch = 0;
+            toast('今の向きを正面にしました');
+        });
+        el('btn-gain').addEventListener('click', () => {
+            gainIdx = (gainIdx + 1) % GAINS.length;
+            el('btn-gain').textContent = '感度 ' + GAINS[gainIdx].toFixed(1) + '倍';
+        });
+        el('btn-smooth').addEventListener('click', () => {
+            smoothIdx = (smoothIdx + 1) % SMOOTHS.length;
+            el('btn-smooth').textContent = 'なめらか補正 ' + SMOOTHS[smoothIdx].label;
+        });
+
+        // 画面タップ：照準が的に重なっていれば命中。センサーが無い時はドラッグで視点操作
+        let drag = null;
+        renderer.domElement.addEventListener('pointerdown', e => {
+            drag = { x: e.clientX, y: e.clientY, yaw: rawYaw, pitch: rawPitch, moved: false };
+        });
+        window.addEventListener('pointermove', e => {
+            if (!drag || usingSensor) return;
+            const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+            if (Math.hypot(dx, dy) > 6) drag.moved = true;
+            const degPerPx = camera.fov / innerHeight;
+            rawYaw = drag.yaw - dx * degPerPx;
+            rawPitch = drag.pitch + dy * degPerPx;
+        });
+        window.addEventListener('pointerup', () => {
+            if (drag && !drag.moved && crosshair.classList.contains('locked')) registerHit();
+            drag = null;
+        });
+
+        function toast(text) {
+            const t = el('toast');
+            t.textContent = text;
+            t.classList.remove('hidden');
+            clearTimeout(toast.timer);
+            toast.timer = setTimeout(() => t.classList.add('hidden'), 2200);
+        }
+
+        addEventListener('resize', () => {
+            camera.aspect = innerWidth / innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(innerWidth, innerHeight);
+        });
+
+        // --- ループ ---
+        const fwd = new THREE.Vector3();
+        let last = performance.now();
+        function frame(now) {
+            requestAnimationFrame(frame);
+            const dt = Math.min((now - last) / 1000, 0.1);
+            last = now;
+
+            // 目標角度（感度倍率を掛ける）
+            const g = usingSensor ? GAINS[gainIdx] : 1;
+            const ty = rawYaw * g;
+            const tp = Math.max(-85, Math.min(85, rawPitch * g));
+            const tau = SMOOTHS[smoothIdx].tau;
+            const k = tau > 0 ? 1 - Math.exp(-dt / tau) : 1;
+            yaw += (ty - yaw) * k;
+            pitch += (tp - pitch) * k;
+
+            camera.rotation.set(pitch * DEG, -yaw * DEG, 0);
+
+            // 照準と的のズレ（角度）
+            camera.getWorldDirection(fwd);
+            const off = Math.acos(Math.max(-1, Math.min(1, fwd.dot(targetDir)))) / DEG;
+            const locked = off <= TARGET_RADIUS_DEG;
+            crosshair.classList.toggle('locked', locked);
+            dwell = locked ? dwell + dt : 0;
+            const c = 2 * Math.PI * 18;
+            dwellRing.style.strokeDasharray = (Math.min(dwell / DWELL_SEC, 1) * c) + ' ' + c;
+            if (dwell >= DWELL_SEC) registerHit();
+
+            el('yaw').textContent = (((yaw + 180) % 360 + 360) % 360 - 180).toFixed(1);
+            el('pitch').textContent = pitch.toFixed(1);
+            el('off').textContent = off.toFixed(1);
+
+            renderer.render(scene, camera);
+        }
+        spawnTarget();
+        requestAnimationFrame(frame);
+    </script>
+</body>
+</html>
