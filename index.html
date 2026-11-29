@@ -122,10 +122,12 @@
 
         // センサー状態管理
         let isSensorActive = false;
-        let baseBeta = null;  // 前後の傾き基準値
-        let baseGamma = null; // 左右の傾き基準値
-        let latestBeta = 0;
-        let latestGamma = 0;
+        // 傾きは「画面の向き」を基準にした角度で扱う（縦持ち・横持ちどちらでも同じ操作感にするため）
+        let basePitch = null; // 前後の傾き基準値（画面の上下方向）
+        let baseRoll = null;  // 左右の傾き基準値（画面の左右方向）
+        let latestPitch = 0;
+        let latestRoll = 0;
+        let lastFrameTime = null;
 
         // UI要素
         const statusDot = document.getElementById('status-dot');
@@ -196,6 +198,14 @@
         function buildRoom() {
             if (roomGroup) {
                 scene.remove(roomGroup);
+                // 作り直す前に古いジオメトリ・テクスチャを解放（回転のたびにメモリが増えないように）
+                roomGroup.traverse(obj => {
+                    if (obj.geometry) obj.geometry.dispose();
+                    if (obj.material) {
+                        if (obj.material.map) obj.material.map.dispose();
+                        obj.material.dispose();
+                    }
+                });
             }
             roomGroup = new THREE.Group();
 
@@ -328,31 +338,69 @@
                 btnSensor.classList.add('hidden');
             }
 
-            latestBeta = event.beta;   // 前後の傾き (-180 ~ 180)
-            latestGamma = event.gamma; // 左右の傾き (-90 ~ 90)
+            // beta/gamma は「端末本体（縦向き）」基準の値なので、そのままだと横持ちで軸がずれる。
+            // そこで端末座標系での「上向き（重力の逆）」ベクトルを求め、画面の回転角で画面座標系に変換する。
+            // （この方法なら端末を立てたときの beta/gamma の値の跳びも起きない）
+            const DEG = Math.PI / 180;
+            const b = event.beta * DEG;
+            const g = event.gamma * DEG;
+            const ux = -Math.sin(g) * Math.cos(b);
+            const uy = Math.sin(b);
+            const uz = Math.cos(g) * Math.cos(b);
+
+            const angle = getScreenAngle() * DEG;
+            const sx = ux * Math.cos(angle) - uy * Math.sin(angle); // 画面の右方向
+            const sy = ux * Math.sin(angle) + uy * Math.cos(angle); // 画面の上方向
+            const sz = uz;                                          // 画面の手前方向
+
+            latestRoll = Math.asin(Math.max(-1, Math.min(1, sx))) / DEG; // 左右の傾き
+            latestPitch = Math.atan2(sy, sz) / DEG;                     // 前後の傾き
 
             // 初回計測時に現在の角度を基準（ニュートラル）として記録
-            if (baseBeta === null || baseGamma === null) {
-                baseBeta = latestBeta;
-                baseGamma = latestGamma;
+            if (basePitch === null || baseRoll === null) {
+                basePitch = latestPitch;
+                baseRoll = latestRoll;
             }
 
-            // 基準角度からの差分を計算
-            let deltaGamma = latestGamma - baseGamma;
-            let deltaBeta = latestBeta - baseBeta;
+            // 基準角度からの差分を計算（±180度の折り返しを補正）
+            let deltaRoll = latestRoll - baseRoll;
+            let deltaPitch = latestPitch - basePitch;
+            if (deltaPitch > 180) deltaPitch -= 360;
+            if (deltaPitch < -180) deltaPitch += 360;
 
             // 角度の可動域を制限（±40度）
             const maxAngle = 40;
-            deltaGamma = Math.max(-maxAngle, Math.min(maxAngle, deltaGamma));
-            deltaBeta = Math.max(-maxAngle, Math.min(maxAngle, deltaBeta));
+            deltaRoll = Math.max(-maxAngle, Math.min(maxAngle, deltaRoll));
+            deltaPitch = Math.max(-maxAngle, Math.min(maxAngle, deltaPitch));
 
             // 物理的な「覗き込み」に合わせた視点移動量の計算
-            // 例：スマホを右に傾ける(deltaGamma > 0) → 左側の壁の奥が見えるように視点が左へ動く
+            // 例：スマホを右に傾ける(右端が下がる) → 左側の壁の奥が見えるように視点が左へ動く
             const maxShiftX = screenWidth * 0.75;
             const maxShiftY = screenHeight * 0.65;
 
-            targetEyeX = -(deltaGamma / maxAngle) * maxShiftX;
-            targetEyeY = -(deltaBeta / maxAngle) * maxShiftY;
+            targetEyeX = (deltaRoll / maxAngle) * maxShiftX;
+            targetEyeY = -(deltaPitch / maxAngle) * maxShiftY;
+        }
+
+        /**
+         * 現在の画面の回転角（0 / 90 / 180 / 270）を取得
+         */
+        function getScreenAngle() {
+            if (screen.orientation && typeof screen.orientation.angle === 'number') {
+                return screen.orientation.angle;
+            }
+            if (typeof window.orientation === 'number') {
+                return (window.orientation + 360) % 360; // 古いiOS用
+            }
+            return 0;
+        }
+
+        /**
+         * 画面が回転したら、その持ち方を新しい正面として基準をリセット
+         */
+        function onScreenRotate() {
+            basePitch = null;
+            baseRoll = null;
         }
 
         /**
@@ -364,8 +412,8 @@
                     const permissionState = await DeviceOrientationEvent.requestPermission();
                     if (permissionState === 'granted') {
                         window.addEventListener('deviceorientation', handleOrientation);
-                        baseBeta = null;
-                        baseGamma = null;
+                        basePitch = null;
+                        baseRoll = null;
                         showToast('傾きセンサーを有効にしました！');
                     } else {
                         showToast('センサーへのアクセスが拒否されました');
@@ -377,8 +425,8 @@
             } else if ('DeviceOrientationEvent' in window) {
                 // Android や許可不要なブラウザ
                 window.addEventListener('deviceorientation', handleOrientation);
-                baseBeta = null;
-                baseGamma = null;
+                basePitch = null;
+                baseRoll = null;
                 showToast('センサーの待機を開始しました。端末を傾けてください。');
             } else {
                 showToast('この端末は傾きセンサーに対応していません');
@@ -423,6 +471,11 @@
 
             // イベントリスナー登録
             window.addEventListener('resize', onWindowResize);
+            if (screen.orientation && screen.orientation.addEventListener) {
+                screen.orientation.addEventListener('change', onScreenRotate);
+            } else {
+                window.addEventListener('orientationchange', onScreenRotate);
+            }
 
             // センサーボタン
             btnSensor.addEventListener('click', requestSensorPermission);
@@ -430,8 +483,8 @@
             // リセットボタン
             btnCalibrate.addEventListener('click', () => {
                 if (isSensorActive) {
-                    baseBeta = latestBeta;
-                    baseGamma = latestGamma;
+                    basePitch = latestPitch;
+                    baseRoll = latestRoll;
                     showToast('現在の傾きを正面（0, 0）にリセットしました');
                 } else {
                     targetEyeX = 0;
@@ -476,8 +529,19 @@
             requestAnimationFrame(animate);
 
             // 視点の移動を滑らかに補間（ダンピング）
-            currentEyeX += (targetEyeX - currentEyeX) * 0.12;
-            currentEyeY += (targetEyeY - currentEyeY) * 0.12;
+            // フレームレートに依存しない指数スムージング。
+            // 動きが大きいときは追従を速く、小さいとき（手ぶれ程度）は少し強めにならして揺れを抑える。
+            const now = performance.now();
+            const dt = lastFrameTime === null ? 1 / 60 : Math.min((now - lastFrameTime) / 1000, 0.1);
+            lastFrameTime = now;
+
+            const dx = targetEyeX - currentEyeX;
+            const dy = targetEyeY - currentEyeY;
+            const dist = Math.hypot(dx, dy);
+            const tau = 0.03 + 0.04 * Math.exp(-dist / 0.5); // 秒（小さいほど速く追従）
+            const k = 1 - Math.exp(-dt / tau);
+            currentEyeX += dx * k;
+            currentEyeY += dy * k;
 
             // 数値表示の更新
             valX.textContent = currentEyeX.toFixed(2);
