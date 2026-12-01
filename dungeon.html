@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="theme-color" content="#000000">
+    <title>ジャイロダンジョン</title>
+    <script src="three.min.js"></script>
+    <script src="tilt.js"></script>
+    <style>
+        :root {
+            --panel: rgba(10, 12, 18, 0.72);
+            --border: rgba(120, 110, 90, 0.5);
+            --text: #ece4d4;
+            --muted: #a8a090;
+            --accent: #fbbf24;
+            --lock: #f43f5e;
+        }
+        html, body {
+            margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+            background: #000; color: var(--text);
+            font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif;
+            touch-action: none; user-select: none; -webkit-user-select: none;
+            -webkit-touch-callout: none;
+        }
+        #view { position: fixed; inset: 0; }
+        #view canvas { display: block; }
+
+        #crosshair {
+            position: fixed; left: 50%; top: 50%; width: 40px; height: 40px;
+            transform: translate(-50%, -50%); pointer-events: none; z-index: 5;
+        }
+        #crosshair svg { width: 100%; height: 100%; overflow: visible; }
+        #crosshair .c { stroke: var(--accent); transition: stroke 0.08s; }
+        #crosshair.locked .c { stroke: var(--lock); }
+        #crosshair.fire { transform: translate(-50%, -50%) scale(1.25); }
+
+        .hud {
+            position: fixed; z-index: 10; background: var(--panel); border: 1px solid var(--border);
+            border-radius: 12px; padding: 6px 10px; font-size: 13px; line-height: 1.5;
+            -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+        }
+        #hud-left { top: max(10px, env(safe-area-inset-top)); left: max(10px, env(safe-area-inset-left)); }
+        #hp { color: #f43f5e; letter-spacing: 2px; font-size: 16px; }
+        #minimap {
+            position: fixed; z-index: 10; top: max(10px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right));
+            border: 1px solid var(--border); border-radius: 8px; background: rgba(0,0,0,0.55);
+            pointer-events: none;
+        }
+        #controls {
+            position: fixed; z-index: 10; left: max(10px, env(safe-area-inset-left));
+            bottom: max(10px, env(safe-area-inset-bottom)); display: flex; gap: 6px;
+        }
+        button {
+            font: inherit; font-size: 12px; color: var(--text); background: var(--panel);
+            border: 1px solid var(--border); border-radius: 999px; padding: 8px 12px;
+        }
+        button:active { transform: scale(0.95); }
+
+        /* 被ダメージ方向の表示（画面の端が赤く光る） */
+        .edge { position: fixed; z-index: 6; pointer-events: none; opacity: 0; transition: opacity 0.35s; }
+        .edge.on { opacity: 1; transition: opacity 0.05s; }
+        #edge-front { left: 0; right: 0; top: 0; height: 22%; background: linear-gradient(rgba(244,63,94,0.55), transparent); }
+        #edge-back  { left: 0; right: 0; bottom: 0; height: 22%; background: linear-gradient(transparent, rgba(244,63,94,0.55)); }
+        #edge-left  { top: 0; bottom: 0; left: 0; width: 18%; background: linear-gradient(90deg, rgba(244,63,94,0.55), transparent); }
+        #edge-right { top: 0; bottom: 0; right: 0; width: 18%; background: linear-gradient(270deg, rgba(244,63,94,0.55), transparent); }
+        #warn {
+            position: fixed; z-index: 7; left: 50%; top: 62%; transform: translateX(-50%);
+            font-size: 15px; font-weight: 700; color: #fecdd3; text-shadow: 0 0 8px #000;
+            pointer-events: none; white-space: nowrap;
+        }
+
+        #overlay {
+            position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
+            background: rgba(0, 0, 0, 0.78); padding: 20px; box-sizing: border-box;
+        }
+        #overlay .box { max-width: 420px; text-align: center; }
+        #overlay h1 { margin: 0 0 8px; font-size: 26px; color: var(--accent); letter-spacing: 2px; }
+        #overlay p { margin: 6px 0; font-size: 14px; color: var(--muted); line-height: 1.6; }
+        #overlay ul { text-align: left; font-size: 14px; line-height: 1.8; padding-left: 1.2em; margin: 12px 0; }
+        #overlay .note { font-size: 12px; }
+        #btn-start {
+            margin-top: 14px; font-size: 17px; font-weight: 700; padding: 14px 34px;
+            background: var(--accent); color: #1c1305; border: none;
+        }
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+    <div id="view"></div>
+
+    <div id="crosshair">
+        <svg viewBox="-20 -20 40 40">
+            <circle class="c" r="9" fill="none" stroke-width="2"></circle>
+            <line class="c" x1="-19" y1="0" x2="-12" y2="0" stroke-width="2"></line>
+            <line class="c" x1="12" y1="0" x2="19" y2="0" stroke-width="2"></line>
+            <line class="c" x1="0" y1="-19" x2="0" y2="-12" stroke-width="2"></line>
+            <line class="c" x1="0" y1="12" x2="0" y2="19" stroke-width="2"></line>
+            <circle r="1.5" fill="#fff"></circle>
+        </svg>
+    </div>
+
+    <div class="edge" id="edge-front"></div>
+    <div class="edge" id="edge-back"></div>
+    <div class="edge" id="edge-left"></div>
+    <div class="edge" id="edge-right"></div>
+    <div id="warn"></div>
+
+    <div id="hud-left" class="hud">
+        <div id="hp"></div>
+        <div>残りの敵 <b id="left-count">0</b></div>
+    </div>
+    <canvas id="minimap"></canvas>
+
+    <div id="controls">
+        <button id="btn-reset">正面リセット</button>
+        <button id="btn-gain">感度 1.0倍</button>
+    </div>
+
+    <div id="overlay">
+        <div class="box">
+            <h1>ジャイロダンジョン</h1>
+            <ul>
+                <li><b>スマホを傾ける</b>：照準を動かす（上下左右 45°まで）</li>
+                <li><b>タップ</b>：攻撃</li>
+                <li><b>上スワイプ</b>：前へ進む ／ <b>下スワイプ</b>：後ろへ下がる</li>
+                <li><b>左右スワイプ</b>：その方向へ 90° 向きを変える</li>
+            </ul>
+            <p>すべての敵を倒せばクリア。敵に隣接されると攻撃されます（画面の端が赤く光った方向）。</p>
+            <p class="note">画面の回転には反応しません。端末の画面回転ロックをONにして遊んでください。<br>PC：マウスで照準、クリックで攻撃、WASD / 矢印キーで移動</p>
+            <button id="btn-start">スタート</button>
+        </div>
+    </div>
+
+    <script>
+        const DEG = Math.PI / 180;
+        const CELL = 3;             // 1マスの大きさ
+        const WALL_H = 3.2;
+        const EYE = 1.5;
+        const AIM_LIMIT = 45;       // 照準の可動範囲（度）
+        const GAINS = [1.0, 1.5, 2.0];
+        const PLAYER_MAX_HP = 5;
+        const FIRE_INTERVAL = 0.18;
+
+        // # 壁 / . 床 / P 開始位置 / S スライム（床を這う）/ B コウモリ（天井付近を飛ぶ）
+        const MAP_SRC = [
+            '#############',
+            '#P..#...S...#',
+            '#.#.#.#####.#',
+            '#.#...#...#.#',
+            '#.#####.#.#.#',
+            '#...B...#...#',
+            '###.#####.###',
+            '#...#.S.#...#',
+            '#.###.#.#B#.#',
+            '#..S..#.....#',
+            '#############'
+        ];
+        const ROWS = MAP_SRC.length, COLS = MAP_SRC[0].length;
+        const DX = [0, 1, 0, -1], DZ = [-1, 0, 1, 0];   // 向き 0:北 1:東 2:南 3:西
+
+        const el = id => document.getElementById(id);
+        const isWall = (x, z) => x < 0 || z < 0 || x >= COLS || z >= ROWS || MAP_SRC[z][x] === '#';
+        const cellCenter = (x, z) => new THREE.Vector3(x * CELL, 0, z * CELL);
+
+        // ---------- Three.js ----------
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x000000);
+        scene.fog = new THREE.Fog(0x000000, 3, 17);
+        const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 60);
+        camera.rotation.order = 'YXZ';
+        scene.add(camera);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+        renderer.setSize(innerWidth, innerHeight);
+        el('view').appendChild(renderer.domElement);
+
+        scene.add(new THREE.AmbientLight(0x404050, 0.55));
+        const torch = new THREE.PointLight(0xffc98a, 1.5, 16, 1.2);
+        torch.position.set(0.3, 0.2, 0);
+        camera.add(torch);
+
+        function makeTexture(draw, size = 256) {
+            const c = document.createElement('canvas');
+            c.width = c.height = size;
+            draw(c.getContext('2d'), size);
+            const t = new THREE.CanvasTexture(c);
+            t.wrapS = t.wrapT = THREE.RepeatWrapping;
+            t.anisotropy = 4;
+            return t;
+        }
+        function noise(g, s, n, alpha) {
+            for (let i = 0; i < n; i++) {
+                const v = Math.random() * 255 | 0;
+                g.fillStyle = `rgba(${v},${v},${v},${alpha})`;
+                g.fillRect(Math.random() * s, Math.random() * s, 2, 2);
+            }
+        }
+        const wallTex = makeTexture((g, s) => {
+            g.fillStyle = '#2a2420'; g.fillRect(0, 0, s, s);
+            const rows = 6, bh = s / rows;
+            for (let r = 0; r < rows; r++) {
+                const off = r % 2 ? s / 6 : 0;
+                for (let c = -1; c < 3; c++) {
+                    const l = 50 + Math.random() * 20;
+                    g.fillStyle = `hsl(28, 14%, ${l * 0.6}%)`;
+                    g.fillRect(c * s / 3 + off + 3, r * bh + 3, s / 3 - 6, bh - 6);
+                }
+            }
+            noise(g, s, 3000, 0.08);
+        });
+        const floorTex = makeTexture((g, s) => {
+            g.fillStyle = '#1b1a1d'; g.fillRect(0, 0, s, s);
+            for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) {
+                g.fillStyle = `hsl(240, 5%, ${18 + Math.random() * 6}%)`;
+                g.fillRect(i * s / 2 + 3, j * s / 2 + 3, s / 2 - 6, s / 2 - 6);
+            }
+            noise(g, s, 3000, 0.07);
+        });
+
+        // 壁：床に接している壁マスだけ箱を置く
+        const wallMeshes = [];
+        const wallGeo = new THREE.BoxGeometry(CELL, WALL_H, CELL);
+        const wallMat = new THREE.MeshPhongMaterial({ map: wallTex, shininess: 4 });
+        for (let z = 0; z < ROWS; z++) for (let x = 0; x < COLS; x++) {
+            if (!isWall(x, z)) continue;
+            let touches = false;
+            for (let d = 0; d < 4; d++) if (!isWall(x + DX[d], z + DZ[d])) touches = true;
+            if (!touches) continue;
+            const m = new THREE.Mesh(wallGeo, wallMat);
+            m.position.copy(cellCenter(x, z)).setY(WALL_H / 2);
+            scene.add(m);
+            wallMeshes.push(m);
+        }
+        {
+            const w = COLS * CELL, h = ROWS * CELL;
+            const ft = floorTex.clone(); ft.needsUpdate = true; ft.repeat.set(COLS, ROWS);
+            const floor = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshPhongMaterial({ map: ft, shininess: 2 }));
+            floor.rotation.x = -Math.PI / 2;
+            floor.position.set(w / 2 - CELL / 2, 0, h / 2 - CELL / 2);
+            scene.add(floor);
+            const ct = floorTex.clone(); ct.needsUpdate = true; ct.repeat.set(COLS, ROWS);
+            const ceil = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshPhongMaterial({ map: ct, color: 0x777777 }));
+            ceil.rotation.x = Math.PI / 2;
+            ceil.position.set(w / 2 - CELL / 2, WALL_H, h / 2 - CELL / 2);
+            scene.add(ceil);
+            wallMeshes.push(floor, ceil);
+        }
+
+        // ---------- 敵 ----------
+        const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
+        function eye(x, y, z, r, color) {
+            const g = new THREE.Group();
+            const w = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), new THREE.MeshBasicMaterial({ color }));
+            const p = new THREE.Mesh(new THREE.SphereGeometry(r * 0.5, 8, 6), new THREE.MeshBasicMaterial({ color: 0x000000 }));
+            p.position.z = r * 0.7;
+            g.add(w, p); g.position.set(x, y, z);
+            return g;
+        }
+        const TYPES = {
+            S: { hp: 3, stepSec: 1.1, sight: 6, build() {
+                const g = new THREE.Group();
+                const mat = new THREE.MeshPhongMaterial({ color: 0x4ade80, emissive: 0x0a3a1a, shininess: 60, transparent: true, opacity: 0.92 });
+                const body = new THREE.Mesh(new THREE.SphereGeometry(0.6, 22, 16), mat);
+                body.scale.y = 0.75; body.position.y = 0.45;
+                g.add(body, eye(-0.2, 0.62, 0.45, 0.11, 0xffffff), eye(0.2, 0.62, 0.45, 0.11, 0xffffff));
+                const hit = new THREE.Mesh(new THREE.SphereGeometry(0.75, 10, 8), hitMat);
+                hit.position.y = 0.45; g.add(hit);
+                return { group: g, mat, hit, anim(t, e) { body.scale.set(1 + Math.sin(t * 5) * 0.05, 0.75 - Math.sin(t * 5) * 0.05, 1); } };
+            } },
+            B: { hp: 2, stepSec: 0.75, sight: 7, build() {
+                const g = new THREE.Group();
+                const mat = new THREE.MeshPhongMaterial({ color: 0x7c3aed, emissive: 0x1e0b3d, shininess: 20 });
+                const body = new THREE.Mesh(new THREE.SphereGeometry(0.32, 16, 12), mat);
+                const wingGeo = new THREE.BoxGeometry(0.7, 0.04, 0.4);
+                wingGeo.translate(0.35, 0, 0);
+                const wl = new THREE.Mesh(wingGeo, mat), wr = new THREE.Mesh(wingGeo, mat);
+                wr.rotation.y = 0; wl.rotation.y = Math.PI;
+                const inner = new THREE.Group();
+                inner.add(body, wl, wr, eye(-0.11, 0.08, 0.26, 0.07, 0xff3355), eye(0.11, 0.08, 0.26, 0.07, 0xff3355));
+                const hit = new THREE.Mesh(new THREE.SphereGeometry(0.55, 10, 8), hitMat);
+                inner.add(hit);
+                g.add(inner);
+                return { group: g, mat, hit, anim(t, e) {
+                    const f = Math.sin(t * 18 + e.seed) * 0.6;
+                    wr.rotation.z = f; wl.rotation.z = -f;
+                    inner.position.y = 2.35 + Math.sin(t * 2 + e.seed) * 0.25;
+                } };
+            } }
+        };
+
+        let enemies = [];
+        const player = { x: 0, z: 0, dir: 1, hp: PLAYER_MAX_HP, pos: new THREE.Vector3(), yaw: 90, yawTarget: 90, moving: false };
+
+        function spawnAll() {
+            enemies.forEach(e => scene.remove(e.group));
+            enemies = [];
+            for (let z = 0; z < ROWS; z++) for (let x = 0; x < COLS; x++) {
+                const ch = MAP_SRC[z][x];
+                if (ch === 'P') { player.x = x; player.z = z; }
+                if (TYPES[ch]) {
+                    const T = TYPES[ch], v = T.build();
+                    const e = { type: ch, T, x, z, hp: T.hp, ...v, pos: cellCenter(x, z), flash: 0,
+                        next: 1.5 + Math.random(), windup: 0, dying: 0, seed: Math.random() * 10 };
+                    e.group.position.copy(e.pos);
+                    e.hit.userData.enemy = e;
+                    scene.add(e.group);
+                    enemies.push(e);
+                }
+            }
+        }
+        const occupied = (x, z, except) => (player.x === x && player.z === z) ||
+            enemies.some(e => e !== except && !e.dying && e.x === x && e.z === z);
+
+        // プレイヤーへの最短経路の最初の1歩（BFS）
+        function stepToward(e) {
+            const key = (x, z) => z * COLS + x;
+            const prev = new Map([[key(player.x, player.z), -1]]);
+            const q = [[player.x, player.z, 0]];
+            while (q.length) {
+                const [x, z, d] = q.shift();
+                if (d > e.T.sight) continue;
+                for (let i = 0; i < 4; i++) {
+                    const nx = x + DX[i], nz = z + DZ[i], k = key(nx, nz);
+                    if (isWall(nx, nz) || prev.has(k)) continue;
+                    prev.set(k, key(x, z));
+                    if (nx === e.x && nz === e.z) {
+                        const to = key(x, z);
+                        return { x: to % COLS, z: (to / COLS) | 0 };
+                    }
+                    q.push([nx, nz, d + 1]);
+                }
+            }
+            return null;
+        }
+
+        // ---------- 状態 ----------
+        let state = 'title';
+        let gainIdx = 0;
+        let aimX = 0, aimY = 0, rawX = 0, rawY = 0;
+        let usingSensor = false;
+        let fireCool = 0, queued = null, elapsed = 0;
+
+        function resetGame() {
+            spawnAll();
+            player.hp = PLAYER_MAX_HP;
+            player.dir = 1; player.yaw = player.yawTarget = 90;
+            player.pos.copy(cellCenter(player.x, player.z));
+            player.moving = false; queued = null; elapsed = 0;
+            updateHud();
+        }
+
+        function updateHud() {
+            el('hp').textContent = '♥'.repeat(Math.max(0, player.hp)) + '♡'.repeat(PLAYER_MAX_HP - Math.max(0, player.hp));
+            el('left-count').textContent = enemies.filter(e => !e.dying).length;
+        }
+
+        // ---------- 入力：センサー ----------
+        Tilt.onChange(() => {
+            if (!usingSensor) usingSensor = true;
+            const r = Tilt.getRelative();
+            rawX = r.x; rawY = r.y;
+        });
+        Tilt.start({ fixedScreen: true });   // 画面回転には反応しない
+
+        // ---------- 入力：タッチ / マウス ----------
+        let ptr = null;
+        renderer.domElement.addEventListener('pointerdown', e => {
+            ptr = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId };
+        });
+        window.addEventListener('pointermove', e => {
+            if (e.pointerType === 'mouse' && !usingSensor) {
+                rawX = (e.clientX / innerWidth - 0.5) * 2 * AIM_LIMIT;
+                rawY = -(e.clientY / innerHeight - 0.5) * 2 * AIM_LIMIT;
+            }
+        });
+        window.addEventListener('pointerup', e => {
+            if (!ptr || ptr.id !== e.pointerId) return;
+            const dx = e.clientX - ptr.x, dy = e.clientY - ptr.y;
+            const dist = Math.hypot(dx, dy), dt = performance.now() - ptr.t;
+            ptr = null;
+            if (state !== 'play') return;
+            if (dist < 14 && dt < 400) { fire(); return; }
+            if (dist < 30) return;
+            if (Math.abs(dy) > Math.abs(dx)) command(dy < 0 ? 'fwd' : 'back');
+            else command(dx < 0 ? 'left' : 'right');
+        });
+        window.addEventListener('pointercancel', () => { ptr = null; });
+        window.addEventListener('keydown', e => {
+            if (state !== 'play') return;
+            const k = { ArrowUp: 'fwd', w: 'fwd', W: 'fwd', ArrowDown: 'back', s: 'back', S: 'back',
+                ArrowLeft: 'left', a: 'left', A: 'left', ArrowRight: 'right', d: 'right', D: 'right' }[e.key];
+            if (k) { command(k); e.preventDefault(); }
+            if (e.key === ' ') { fire(); e.preventDefault(); }
+        });
+
+        function command(c) {
+            if (player.moving) { queued = c; return; }
+            if (c === 'left' || c === 'right') {
+                player.dir = (player.dir + (c === 'right' ? 1 : 3)) % 4;
+                player.yawTarget += c === 'right' ? 90 : -90;
+                player.moving = true;
+                return;
+            }
+            const s = c === 'fwd' ? 1 : -1;
+            const nx = player.x + DX[player.dir] * s, nz = player.z + DZ[player.dir] * s;
+            if (isWall(nx, nz) || occupied(nx, nz)) { bump(); return; }
+            player.x = nx; player.z = nz;
+            player.moving = true;
+        }
+        let bumpT = 0;
+        function bump() { bumpT = 0.15; if (navigator.vibrate) navigator.vibrate(15); }
+
+        // ---------- 攻撃 ----------
+        const raycaster = new THREE.Raycaster();
+        const center = new THREE.Vector2(0, 0);
+        const tracers = [];
+        function fire() {
+            if (fireCool > 0) return;
+            fireCool = FIRE_INTERVAL;
+            camera.updateMatrixWorld();
+            raycaster.setFromCamera(center, camera);
+            const targets = wallMeshes.concat(enemies.filter(e => !e.dying).map(e => e.hit));
+            const hit = raycaster.intersectObjects(targets, false)[0];
+            const end = hit ? hit.point : raycaster.ray.at(30, new THREE.Vector3());
+            const start = new THREE.Vector3(0.25, -0.25, -0.4).applyMatrix4(camera.matrixWorld);
+            addTracer(start, end, hit && hit.object.userData.enemy ? 0xfff1a8 : 0xffb347);
+            const ch = el('crosshair');
+            ch.classList.add('fire'); setTimeout(() => ch.classList.remove('fire'), 70);
+            if (hit && hit.object.userData.enemy) damageEnemy(hit.object.userData.enemy);
+        }
+        function addTracer(a, b, color) {
+            const geo = new THREE.BufferGeometry().setFromPoints([a, b]);
+            const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color, transparent: true }));
+            const spark = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 6), new THREE.MeshBasicMaterial({ color, transparent: true }));
+            spark.position.copy(b);
+            scene.add(line, spark);
+            tracers.push({ objs: [line, spark], life: 0.1 });
+        }
+        function damageEnemy(e) {
+            e.hp--;
+            e.flash = 0.12;
+            e.windup = 0;                     // ひるんで攻撃キャンセル
+            e.next = Math.max(e.next, 0.5);
+            if (navigator.vibrate) navigator.vibrate(20);
+            if (e.hp <= 0) {
+                e.dying = 0.35;
+                updateHud();
+                if (enemies.every(x => x.dying)) setTimeout(() => endGame(true), 600);
+            }
+        }
+
+        // ---------- 被ダメージ ----------
+        function hurtFrom(e) {
+            player.hp--;
+            updateHud();
+            if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
+            const rel = relDir(e);
+            const edge = el('edge-' + rel);
+            edge.classList.add('on');
+            setTimeout(() => edge.classList.remove('on'), 160);
+            if (player.hp <= 0) endGame(false);
+        }
+        // 敵がプレイヤーから見てどの方向にいるか
+        function relDir(e) {
+            for (let d = 0; d < 4; d++) {
+                if (player.x + DX[d] === e.x && player.z + DZ[d] === e.z) {
+                    return ['front', 'right', 'back', 'left'][(d - player.dir + 4) % 4];
+                }
+            }
+            return 'front';
+        }
+
+        // ---------- 敵の行動 ----------
+        const WINDUP = 0.8;
+        function updateEnemies(dt, t) {
+            let warn = '';
+            for (const e of enemies) {
+                e.anim(t, e);
+                if (e.dying) {
+                    e.dying -= dt;
+                    const s = Math.max(0.01, e.dying / 0.35);
+                    e.group.scale.setScalar(s);
+                    if (e.dying <= 0) { scene.remove(e.group); e.dead = true; }
+                    continue;
+                }
+                // 見た目の位置をマスへ近づける
+                e.pos.lerp(cellCenter(e.x, e.z), 1 - Math.exp(-dt * 8));
+                e.group.position.copy(e.pos);
+                e.group.rotation.y = Math.atan2(player.pos.x - e.pos.x, player.pos.z - e.pos.z);
+
+                // 攻撃の予備動作：赤く光って膨らむ
+                const adjacent = Math.abs(e.x - player.x) + Math.abs(e.z - player.z) === 1;
+                if (e.windup > 0) {
+                    e.windup -= dt;
+                    const k = 1 - e.windup / WINDUP;
+                    e.group.scale.setScalar(1 + k * 0.25);
+                    e.mat.emissive.setRGB(0.6 * k, 0.05, 0.05);
+                    const rel = relDir(e);
+                    if (rel !== 'front') warn = { left: '← 左から攻撃が来る！', right: '右から攻撃が来る！ →', back: '↓ 後ろから攻撃が来る！' }[rel];
+                    if (e.windup <= 0) {
+                        e.group.scale.setScalar(1);
+                        e.mat.emissive.setHex(e.type === 'S' ? 0x0a3a1a : 0x1e0b3d);
+                        if (adjacent) hurtFrom(e);
+                        e.next = 1.2;
+                    }
+                } else {
+                    e.next -= dt;
+                    if (e.next <= 0) {
+                        if (adjacent) {
+                            e.windup = WINDUP;
+                        } else {
+                            const s = stepToward(e);
+                            if (s && !occupied(s.x, s.z, e)) { e.x = s.x; e.z = s.z; }
+                            e.next = e.T.stepSec * (0.8 + Math.random() * 0.4);
+                        }
+                    }
+                }
+                if (e.flash > 0) {
+                    e.flash -= dt;
+                    e.mat.emissive.setRGB(1, 1, 1);
+                    if (e.flash <= 0) e.mat.emissive.setHex(e.type === 'S' ? 0x0a3a1a : 0x1e0b3d);
+                }
+            }
+            enemies = enemies.filter(e => !e.dead);
+            el('warn').textContent = warn;
+        }
+
+        // ---------- ミニマップ ----------
+        const mm = el('minimap'), mg = mm.getContext('2d');
+        const MM = 7;
+        mm.width = COLS * MM * 2; mm.height = ROWS * MM * 2;
+        mm.style.width = COLS * MM + 'px'; mm.style.height = ROWS * MM + 'px';
+        function drawMinimap() {
+            mg.setTransform(2, 0, 0, 2, 0, 0);
+            mg.clearRect(0, 0, COLS * MM, ROWS * MM);
+            for (let z = 0; z < ROWS; z++) for (let x = 0; x < COLS; x++) {
+                mg.fillStyle = isWall(x, z) ? '#5b5045' : '#15130f';
+                mg.fillRect(x * MM, z * MM, MM, MM);
+            }
+            mg.fillStyle = '#f43f5e';
+            for (const e of enemies) if (!e.dying) mg.fillRect(e.x * MM + 2, e.z * MM + 2, MM - 4, MM - 4);
+            const cx = player.pos.x / CELL * MM + MM / 2, cz = player.pos.z / CELL * MM + MM / 2;
+            const a = player.yaw * DEG;
+            mg.fillStyle = '#fbbf24';
+            mg.beginPath();
+            mg.moveTo(cx + Math.sin(a) * 4.5, cz - Math.cos(a) * 4.5);
+            mg.lineTo(cx + Math.sin(a + 2.4) * 3.5, cz - Math.cos(a + 2.4) * 3.5);
+            mg.lineTo(cx + Math.sin(a - 2.4) * 3.5, cz - Math.cos(a - 2.4) * 3.5);
+            mg.fill();
+        }
+
+        // ---------- 画面 ----------
+        function endGame(win) {
+            if (state !== 'play') return;
+            state = win ? 'clear' : 'over';
+            el('overlay').classList.remove('hidden');
+            el('overlay').querySelector('.box').innerHTML = win
+                ? `<h1>CLEAR!</h1><p>すべての敵を倒しました</p><p>タイム ${elapsed.toFixed(1)} 秒 ／ 残りHP ${player.hp}</p><button id="btn-start">もう一度</button>`
+                : `<h1 style="color:#f43f5e">GAME OVER</h1><p>敵にやられてしまった…</p><button id="btn-start">もう一度</button>`;
+            el('btn-start').addEventListener('click', start);
+        }
+
+        async function start() {
+            if (Tilt.needsPermission() && !usingSensor) await Tilt.requestPermission();
+            // 対応端末（Android Chrome等）では全画面＋今の向きで固定。失敗しても続行
+            try {
+                if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+                    await document.documentElement.requestFullscreen();
+                }
+                if (screen.orientation && screen.orientation.lock) {
+                    await screen.orientation.lock(screen.orientation.type);
+                }
+            } catch (err) { /* 非対応 */ }
+            resetGame();
+            if (usingSensor) Tilt.calibrate();
+            aimX = aimY = 0;
+            el('overlay').classList.add('hidden');
+            state = 'play';
+        }
+        el('btn-start').addEventListener('click', start);
+
+        el('btn-reset').addEventListener('click', () => {
+            if (usingSensor) Tilt.calibrate();
+            rawX = rawY = 0;
+        });
+        el('btn-gain').addEventListener('click', () => {
+            gainIdx = (gainIdx + 1) % GAINS.length;
+            el('btn-gain').textContent = '感度 ' + GAINS[gainIdx].toFixed(1) + '倍';
+        });
+        ['btn-reset', 'btn-gain'].forEach(id => el(id).addEventListener('pointerdown', e => e.stopPropagation()));
+
+        addEventListener('resize', () => {
+            camera.aspect = innerWidth / innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(innerWidth, innerHeight);
+        });
+
+        // ---------- ループ ----------
+        const clamp = (v, a) => Math.max(-a, Math.min(a, v));
+        let last = performance.now();
+        function frame(now) {
+            requestAnimationFrame(frame);
+            const dt = Math.min((now - last) / 1000, 0.1);
+            last = now;
+            const t = now / 1000;
+
+            // 照準：傾き × 感度 を ±45° に制限し、少しだけなめらかに
+            const g = usingSensor ? GAINS[gainIdx] : 1;
+            const tx = clamp(rawX * g, AIM_LIMIT), ty = clamp(rawY * g, AIM_LIMIT);
+            const k = 1 - Math.exp(-dt / 0.03);
+            aimX += (tx - aimX) * k; aimY += (ty - aimY) * k;
+
+            // 移動・旋回のアニメーション
+            const target = cellCenter(player.x, player.z);
+            const mk = 1 - Math.exp(-dt * 12);
+            player.pos.lerp(target, mk);
+            player.yaw += (player.yawTarget - player.yaw) * mk;
+            if (player.moving && player.pos.distanceTo(target) < 0.05 && Math.abs(player.yawTarget - player.yaw) < 1.5) {
+                player.pos.copy(target); player.yaw = player.yawTarget;
+                player.moving = false;
+                if (queued) { const q = queued; queued = null; command(q); }
+            }
+
+            if (state === 'play') {
+                elapsed += dt;
+                fireCool -= dt;
+                updateEnemies(dt, t);
+            } else {
+                for (const e of enemies) e.anim(t, e);
+            }
+
+            for (let i = tracers.length - 1; i >= 0; i--) {
+                const tr = tracers[i];
+                tr.life -= dt;
+                tr.objs.forEach(o => { o.material.opacity = Math.max(0, tr.life / 0.1); });
+                if (tr.life <= 0) {
+                    tr.objs.forEach(o => { scene.remove(o); o.geometry.dispose(); o.material.dispose(); });
+                    tracers.splice(i, 1);
+                }
+            }
+
+            // 壁にぶつかった時の小さな揺れ
+            let shake = 0;
+            if (bumpT > 0) { bumpT -= dt; shake = Math.sin(bumpT * 80) * 0.04; }
+            const bob = player.moving ? Math.sin(t * 14) * 0.03 : 0;
+            camera.position.set(player.pos.x + shake, EYE + bob, player.pos.z);
+            camera.rotation.set(aimY * DEG, -(player.yaw + aimX) * DEG, 0);
+
+            // 照準が敵に重なっているか
+            camera.updateMatrixWorld();
+            raycaster.setFromCamera(center, camera);
+            const hit = raycaster.intersectObjects(wallMeshes.concat(enemies.filter(e => !e.dying).map(e => e.hit)), false)[0];
+            el('crosshair').classList.toggle('locked', !!(hit && hit.object.userData.enemy));
+
+            drawMinimap();
+            renderer.render(scene, camera);
+        }
+        resetGame();
+        requestAnimationFrame(frame);
+    </script>
+</body>
+</html>

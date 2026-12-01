@@ -64,7 +64,10 @@
     }
 
     const state = {
+        R: null,        // 端末 → 地球 の回転行列（最新）
         M: null,        // 画面 → 地球 の回転行列
+        fixedScreen: false, // true: 画面回転に反応しない（開始/リセット時の画面の向きで固定）
+        screenAngle: 0,
         M0: null,       // リセット時の M
         yaw0: 0,
         pitch0: 0,
@@ -93,14 +96,20 @@
     function onOrientation(e) {
         if (e.beta === null || e.gamma === null) return;
         state.hasAlpha = typeof e.alpha === 'number';
-        const R = deviceMatrix(state.hasAlpha ? e.alpha : 0, e.beta, e.gamma);
-        state.M = mul(R, screenMatrix(getScreenAngle()));
+        state.R = deviceMatrix(state.hasAlpha ? e.alpha : 0, e.beta, e.gamma);
+        const angle = state.fixedScreen ? state.screenAngle : getScreenAngle();
+        state.M = mul(state.R, screenMatrix(angle));
         state.active = true;
         if (!state.M0) calibrate();
         state.listeners.forEach(fn => fn());
     }
 
     function calibrate() {
+        if (state.fixedScreen && state.R) {
+            // 画面回転に反応しないモードでも、リセット時だけは今の画面の向きを取り込み直す
+            state.screenAngle = getScreenAngle();
+            state.M = mul(state.R, screenMatrix(state.screenAngle));
+        }
         if (!state.M) return;
         state.M0 = state.M.slice();
         const w = worldAngles(state.M);
@@ -112,8 +121,16 @@
         get active() { return state.active; },
         get hasGyro() { return state.hasAlpha; },
 
-        start() {
+        /**
+         * opts.fixedScreen = true で画面回転（縦横の切り替え）に反応しない。
+         * 開始時（とリセット時）の画面の向きのまま角度を計算し、回転で正面が勝手に変わらない。
+         */
+        start(opts) {
+            opts = opts || {};
+            state.fixedScreen = !!opts.fixedScreen;
+            state.screenAngle = getScreenAngle();
             window.addEventListener('deviceorientation', onOrientation);
+            if (state.fixedScreen) return;
             const reset = () => { state.M0 = null; };
             if (screen.orientation && screen.orientation.addEventListener) {
                 screen.orientation.addEventListener('change', reset);
